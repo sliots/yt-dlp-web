@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -127,8 +128,11 @@ def preview_subscription(
     general: GeneralSettings,
     paths: Paths,
     limit: int,
+    known_members: Collection[str] = (),
 ) -> dict[str, Any]:
     source = canonical_source(subscription.url)
+    skip_members = subscription.members_only == "skip"
+    known = set(known_members)
     rules = [
         (rule, _compile(rule.include), _compile(rule.exclude))
         for _, rule in ordered_rules(subscription)
@@ -161,6 +165,7 @@ def preview_subscription(
                     continue
                 matched.append(rule.id)
             live_status = entry.get("live_status")
+            members = entry.get("availability") == "subscriber_only" or entry["id"] in known
             rows.append(
                 {
                     "id": entry["id"],
@@ -170,6 +175,8 @@ def preview_subscription(
                     "winner_rule_id": matched[0] if matched else None,
                     "archived": entry["id"] in archived,
                     "live": live_status in {"is_live", "is_upcoming"},
+                    "members_only": members,
+                    "skipped_members": members and skip_members,
                 }
             )
         return {"tab": tab, "url": url, "ok": True, "error": "", "items": rows}

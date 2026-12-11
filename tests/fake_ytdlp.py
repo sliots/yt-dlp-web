@@ -26,7 +26,7 @@ if scenario == "success":
     print("[download] vid3 does not pass filter (title~=x), skipping ..")
     sys.exit(0)
 if scenario == "member":
-    print("ERROR: [youtube] vid: Join this channel to get access to members-only content")
+    print("ERROR: [youtube] vid00000001: Join this channel to get access to members-only content")
     sys.exit(1)
 if scenario == "tab_missing":
     if url.endswith("/streams"):

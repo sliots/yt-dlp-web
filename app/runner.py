@@ -7,7 +7,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -84,6 +84,7 @@ class SubscriptionResult:
     duration_seconds: float = 0.0
     counters: Counters = field(default_factory=Counters)
     tasks: list[TaskResult] = field(default_factory=list)
+    member_ids: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         value = {
@@ -137,8 +138,11 @@ class Runner:
         log: LogSink,
         on_progress: ProgressCallback | None = None,
         on_subscription_done: Callable[[SubscriptionResult], None] | None = None,
+        known_members: Mapping[str, frozenset[str]] | None = None,
     ) -> None:
         self.general = general
+        self._known_members = known_members or {}
+        self._member_ids: list[str] = []
         self.paths = paths
         self._log = log
         self._on_progress = on_progress
@@ -195,7 +199,13 @@ class Runner:
             name=subscription.name,
             started_at=datetime.now(UTC).isoformat(),
         )
-        tasks = build_tasks(subscription, self.general, self.paths)
+        tasks = build_tasks(
+            subscription,
+            self.general,
+            self.paths,
+            self._known_members.get(subscription.id, frozenset()),
+        )
+        self._member_ids = []
         self._emit("INFO", f"[{index + 1}/{total}] {subscription.name}：{len(tasks)} 个任务")
         for task_index, task in enumerate(tasks):
             if self.stopped:
@@ -229,6 +239,7 @@ class Runner:
             if task.message and task.outcome != "success"
         ]
         result.message = "；".join(messages)[:1000]
+        result.member_ids = list(dict.fromkeys(self._member_ids))
         result.finished_at = datetime.now(UTC).isoformat()
         result.duration_seconds = round(time.monotonic() - started, 1)
         level = {"success": "SUCCESS", "warning": "WARNING", "error": "ERROR"}.get(
@@ -243,7 +254,7 @@ class Runner:
         self._emit(
             level,
             f"[{subscription.name}] {summary}：下载 {result.counters.downloaded}，"
-            f"已归档 {result.counters.archived}，过滤 {result.counters.filtered}",
+            f"已归档 {result.counters.archived}，跳过 {result.counters.filtered}",
         )
         return result
 
@@ -365,6 +376,8 @@ class Runner:
                         self._emit("DETAIL", line)
                     case "member_only":
                         counters.member_only += 1
+                        if parsed.detail:
+                            self._member_ids.append(parsed.detail)
                         self._emit("SKIP", f"{prefix} {line}")
                     case "tab_missing":
                         result.tab_missing = parsed.detail

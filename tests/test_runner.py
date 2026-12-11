@@ -100,3 +100,8 @@ def test_stop_terminates_process(fake_paths, general, monkeypatch):
     assert time.monotonic() - started < 10
     assert len(results) == 1
     assert results[0].outcome == "stopped"
+
+
+def test_member_only_ids_are_collected(fake_paths, general, monkeypatch):
+    result, _ = run(fake_paths, general, monkeypatch, "member", rules=[Rule()])
+    assert result.member_ids == ["vid00000001"]

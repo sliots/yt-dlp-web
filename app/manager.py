@@ -15,6 +15,7 @@ from app.browser_cookies import effective_cookie_settings
 from app.config_store import ConfigStore, write_private_file
 from app.discovery import preview_subscription, resolve_source
 from app.logs import LogBroadcaster
+from app.members import MembersOnlyStore
 from app.models import AppConfig, Subscription
 from app.paths import Paths
 from app.runner import COUNTERS, Runner, SubscriptionResult
@@ -76,6 +77,7 @@ class DownloadManager:
         self._run_started = 0.0
         self._last_run: dict[str, Any] | None = None
         self._runtimes: dict[str, dict[str, Any]] = {}
+        self.members = MembersOnlyStore(paths.members_file)
         self._load_last_run()
 
     # ------------------------------------------------------------ persistence
@@ -164,6 +166,7 @@ class DownloadManager:
         with self._lock:
             for sub_id in subscription_ids:
                 self._runtimes.pop(sub_id, None)
+        self.members.forget(subscription_ids)
 
     # -------------------------------------------------------------- callbacks
 
@@ -176,6 +179,16 @@ class DownloadManager:
                 runtime["last_started_at"] = _now()
 
     def _on_subscription_done(self, result: SubscriptionResult) -> None:
+        if result.member_ids:
+            try:
+                added = self.members.add(result.subscription_id, result.member_ids)
+            except OSError as exc:
+                self._log.broadcast_sync("WARNING", f"会员视频记录保存失败：{exc}")
+            else:
+                if added:
+                    self._log.broadcast_sync(
+                        "INFO", f"[{result.name}] 记录 {added} 个会员限定视频，之后不再请求"
+                    )
         value = result.to_dict()
         with self._lock:
             self._runtimes[result.subscription_id] = {
@@ -311,6 +324,7 @@ class DownloadManager:
                             self._log,
                             on_progress=self._on_progress,
                             on_subscription_done=self._on_subscription_done,
+                            known_members=self.members.snapshot(),
                         )
                         with self._lock:
                             self._runner = runner
@@ -462,6 +476,12 @@ class DownloadManager:
 
         def work() -> dict[str, Any]:
             with effective_cookie_settings(general) as effective:
-                return preview_subscription(subscription, effective, self.paths, limit)
+                return preview_subscription(
+                    subscription,
+                    effective,
+                    self.paths,
+                    limit,
+                    self.members.snapshot().get(subscription.id, frozenset()),
+                )
 
         return await asyncio.to_thread(work)

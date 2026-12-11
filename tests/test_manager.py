@@ -20,7 +20,10 @@ OUTCOMES: dict[str, str] = {}
 class FakeRunner:
     instances: list[FakeRunner] = []
 
-    def __init__(self, general, paths, log, on_progress=None, on_subscription_done=None):
+    def __init__(
+        self, general, paths, log, on_progress=None, on_subscription_done=None, known_members=None
+    ):
+        self.known_members = known_members or {}
         self.on_progress = on_progress
         self.on_done = on_subscription_done
         self.stopped = False
@@ -62,6 +65,7 @@ class FakeRunner:
                         duration_seconds=1,
                     )
                 ],
+                member_ids=["m0000000001"] if sub.id == SUB_A else [],
             )
             self.on_done(result)
             results.append(result)
@@ -182,3 +186,15 @@ async def test_autostart_can_be_disabled(manager, store):
     store.update(lambda c: setattr(c.general, "autostart_loop", False))
     await manager.auto_start()
     assert manager.active is False
+
+
+async def test_member_only_videos_are_remembered(manager, paths):
+    await manager.start("once")
+    await wait_idle(manager)
+    assert manager.members.snapshot()[SUB_A] == frozenset({"m0000000001"})
+    assert paths.members_file.exists()
+    await manager.start("once")
+    await wait_idle(manager)
+    assert FakeRunner.instances[1].known_members[SUB_A] == frozenset({"m0000000001"})
+    manager.forget([SUB_A])
+    assert SUB_A not in manager.members.snapshot()

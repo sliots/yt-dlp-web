@@ -75,7 +75,7 @@ const previewMatchCounts = computed(() => {
   const counts = new Map<string, number>();
   for (const target of preview.value.targets) {
     for (const item of target.items) {
-      if (item.winner_rule_id && !item.archived && !item.live) {
+      if (item.winner_rule_id && !item.archived && !item.live && !item.skipped_members) {
         counts.set(item.winner_rule_id, (counts.get(item.winner_rule_id) ?? 0) + 1);
       }
     }
@@ -396,6 +396,26 @@ const runtime = computed(() => existing.value?.runtime);
               <span>
                 <strong>首次下载</strong>
                 <span class="hint">下次运行检查最多 {{ general?.first_run_limit ?? 99999 }} 条历史内容，全部成功后自动关闭。关闭时每次只检查最新 {{ general?.normal_limit ?? 20 }} 条。</span>
+              </span>
+            </label>
+            <label class="toggle">
+              <span class="switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  :checked="draft.members_only === 'download'"
+                  @change="draft.members_only = ($event.target as HTMLInputElement).checked ? 'download' : 'skip'"
+                /><span />
+              </span>
+              <span>
+                <strong>下载会员限定内容</strong>
+                <span class="hint">
+                  需要内置浏览器登录的账号已加入该频道会员。关闭时会员视频直接跳过，不再请求视频页面。
+                  开启后每次只检查最新内容；要补下载以前的会员视频，同时打开“首次下载”。
+                </span>
+                <span v-if="existing?.known_members" class="hint">
+                  已记录 {{ existing.known_members }} 个会员视频（来自没有会员标记的列表）。
+                </span>
               </span>
             </label>
           </div>

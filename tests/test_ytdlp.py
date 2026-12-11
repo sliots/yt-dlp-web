@@ -145,3 +145,35 @@ def test_parse_line_details():
     assert (done.detail, done.text) == ("abc", "/d/a b.m4a")
     assert parse_line("[download]  42.5% of 1MiB").percent == 42.5
     assert parse_line("ERROR: x: This channel does not have a shorts tab").detail == "shorts"
+
+
+def test_members_only_filter_skips_flat_entries_without_requests():
+    expr = match_filter("", "", skip_members=True, skip_ids=["abcdefghijk", "bad id"])
+    assert "bad id" not in expr
+    flat_member = {"id": "x1234567890", "title": "t", "availability": "subscriber_only"}
+    flat_public = {"id": "x1234567891", "title": "t"}
+    known = {"id": "abcdefghijk", "title": "t"}
+    assert match_str(expr, flat_member, incomplete=True) is False
+    assert match_str(expr, flat_public, incomplete=True) is True
+    assert match_str(expr, known, incomplete=True) is False
+    full = {**flat_public, "availability": "public", "is_live": False, "live_status": "not_live"}
+    assert match_str(expr, full) is True
+    assert "availability" not in match_filter("", "")
+
+
+def test_members_only_setting_controls_tasks(general, paths):
+    skip = build_tasks(make_subscription(), general, paths, {"abcdefghijk"})[0]
+    assert skip.skip_members is True and skip.skip_ids == ("abcdefghijk",)
+    cmd = download_command(skip, general, paths)
+    assert "availability!=subscriber_only" in cmd[cmd.index("--match-filters") + 1]
+
+    download = make_subscription(members_only="download")
+    task = build_tasks(download, general, paths, {"abcdefghijk"})[0]
+    assert task.skip_members is False and task.skip_ids == ()
+    cmd = download_command(task, general, paths)
+    assert "availability" not in cmd[cmd.index("--match-filters") + 1]
+
+
+def test_member_only_line_keeps_video_id():
+    line = "ERROR: [youtube] DSJNosQwrBc: Join this channel to get access to members-only content"
+    assert parse_line(line).detail == "DSJNosQwrBc"

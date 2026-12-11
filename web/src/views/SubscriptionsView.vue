@@ -348,6 +348,7 @@ function stateOf(sub: Subscription) {
             <strong>{{ sub.name }}</strong>
             <span v-if="!sub.enabled" class="badge" data-tone="neutral">已停用</span>
             <span v-if="sub.first_run" class="badge" data-tone="accent" title="下次运行检查全部历史内容">首次下载</span>
+            <span v-if="sub.members_only === 'download'" class="badge" data-tone="info" title="会下载会员限定视频">含会员</span>
           </span>
           <span class="row-meta muted small">
             <span>{{ sourceLabel(sub) }}</span>

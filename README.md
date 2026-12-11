@@ -49,7 +49,12 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Compose 默认拉取 `ghcr.io/sliots/yt-dlp-web:nightly`。`nightly` 通过 GitHub Actions 手动发布，推送 `v*` tag 时发布对应版本和 `latest`。
+Compose 默认拉取 `ghcr.io/sliots/yt-dlp-web:nightly`。镜像标签：
+
+- `X.Y.Z`、`X.Y`、`X`、`latest`：推送 `vX.Y.Z` tag 时发布。
+- `nightly`：每次发版时更新；yt-dlp 有新的官方 nightly 时，CI 自动更新 Dockerfile、通过全部检查后合入 main 并重新发布。
+
+想固定版本时把 Compose 里的镜像改成 `:4` 或具体版本号。
 
 默认端口映射是 `0.0.0.0:8080:8080`，可通过 `HOST_BIND_IP`、`HOST_PORT` 调整。容器使用 UID `10001`、只读根文件系统、`init`、`cap_drop: ALL` 和 `no-new-privileges`。
 
@@ -92,6 +97,7 @@ PO Token provider 的部署和排查见 [docs/po-token.md](docs/po-token.md)。
 - 每次运行，频道的每个分页只检查最新 N 条（设置里的“每次检查最新”）。播放列表同样只检查 N 条，可以选择最新内容在列表开头还是末尾。
 - 打开“首次下载”的订阅会检查最多“首次下载最多检查”条历史内容；所有任务都成功后自动关闭。频道没有某个分页（例如没有直播）不算失败。
 - 一个订阅会拆成多个 yt-dlp 任务：先跑所有视频规则，再跑音频规则；每条规则对它适用的每个分页各跑一次。
+- 会员限定视频默认跳过：频道分页里带会员标记的视频不会被请求；没有标记的列表里报 "Join this channel" 的视频会记到 `members_only.json`，之后按 ID 跳过。订阅里打开「下载会员限定内容」后不再跳过（需要登录的账号已加入会员；补下以前的视频时同时打开「首次下载」）。
 - 删除订阅只删除配置，不删除媒体文件和下载记录。
 
 ## 配置与路径

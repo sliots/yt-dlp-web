@@ -26,6 +26,7 @@ export interface SubscriptionDraft {
   playlist_newest: "start" | "end";
   enabled: boolean;
   first_run: boolean;
+  members_only: "skip" | "download";
   rules: Rule[];
 }
 
@@ -66,6 +67,7 @@ export interface Subscription extends SubscriptionDraft {
   runtime: Runtime;
   same_source: string[];
   same_folder: string[];
+  known_members: number;
 }
 
 export interface RunSummary extends Counters {
@@ -160,6 +162,8 @@ export interface PreviewItem {
   winner_rule_id: string | null;
   archived: boolean;
   live: boolean;
+  members_only: boolean;
+  skipped_members: boolean;
 }
 
 export interface PreviewTarget {

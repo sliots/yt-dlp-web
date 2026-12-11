@@ -18,6 +18,7 @@ SourceKind = Literal["channel", "playlist"]
 ChannelTab = Literal["videos", "streams", "shorts"]
 MediaType = Literal["video", "audio"]
 PlaylistNewest = Literal["start", "end"]
+MembersOnly = Literal["skip", "download"]
 CHANNEL_TABS: tuple[ChannelTab, ...] = ("videos", "streams", "shorts")
 
 
@@ -126,6 +127,7 @@ class Subscription(BaseModel):
     playlist_newest: PlaylistNewest = "end"
     enabled: bool = True
     first_run: bool = True
+    members_only: MembersOnly = "skip"
     rules: list[Rule] = Field(default_factory=lambda: [Rule()], min_length=1, max_length=20)
 
     @field_validator("name")

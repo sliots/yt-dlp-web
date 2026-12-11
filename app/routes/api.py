@@ -22,6 +22,7 @@ from app.models import (
     ChannelTab,
     GeneralSettings,
     MediaType,
+    MembersOnly,
     PlaylistNewest,
     Subscription,
     new_id,
@@ -56,6 +57,7 @@ class SubscriptionIn(BaseModel):
     playlist_newest: PlaylistNewest = "end"
     enabled: bool = True
     first_run: bool = True
+    members_only: MembersOnly = "skip"
     rules: list[RuleIn] = Field(min_length=1, max_length=20)
 
 
@@ -161,6 +163,7 @@ def build_router(manager: DownloadManager, auth: TokenAuth) -> APIRouter:
     def subscriptions_response(config: AppConfig | None = None) -> dict[str, Any]:
         config = config or store.snapshot()
         runtimes = manager.runtimes()
+        member_counts = manager.members.counts()
         by_source: dict[str, list[str]] = defaultdict(list)
         by_folder: dict[str, list[str]] = defaultdict(list)
         for sub in config.subscriptions:
@@ -177,6 +180,7 @@ def build_router(manager: DownloadManager, auth: TokenAuth) -> APIRouter:
                     "runtime": runtimes.get(sub.id) or {"state": "idle"},
                     "same_source": [i for i in source_peers if i != sub.id],
                     "same_folder": [i for i in folder_peers if i != sub.id],
+                    "known_members": member_counts.get(sub.id, 0),
                 }
             )
         return {"items": items}

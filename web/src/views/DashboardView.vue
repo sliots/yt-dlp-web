@@ -147,7 +147,7 @@ const cookieMissing = computed(
             <div data-tone="danger"><dt>失败</dt><dd>{{ summary.failed }}</dd></div>
             <div data-tone="accent"><dt>新下载</dt><dd>{{ summary.downloaded }}</dd></div>
             <div><dt>已归档</dt><dd>{{ summary.archived }}</dd></div>
-            <div><dt>标题过滤</dt><dd>{{ summary.filtered }}</dd></div>
+            <div title="标题不匹配、会员限定或直播中"><dt>已跳过</dt><dd>{{ summary.filtered }}</dd></div>
             <div><dt>会员限定</dt><dd>{{ summary.member_only }}</dd></div>
           </dl>
         </template>

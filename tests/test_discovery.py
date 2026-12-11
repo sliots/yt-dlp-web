@@ -87,3 +87,22 @@ def test_run_listing_reports_last_error(tmp_path):
     script.chmod(0o755)
     with pytest.raises(discovery.ListingError, match="ERROR: boom"):
         discovery.run_listing([str(script)])
+
+
+def test_preview_flags_members_only(monkeypatch, general, paths):
+    entries = [
+        {"id": "m1", "title": "ASMR members", "availability": "subscriber_only"},
+        {"id": "m2", "title": "ASMR known"},
+        {"id": "p1", "title": "ASMR public"},
+    ]
+    monkeypatch.setattr(discovery, "run_listing", lambda cmd: {"entries": entries})
+    sub = make_subscription(tabs=["videos"])
+    rows = discovery.preview_subscription(sub, general, paths, 5, {"m2"})["targets"][0]["items"]
+    assert [(r["members_only"], r["skipped_members"]) for r in rows] == [
+        (True, True),
+        (True, True),
+        (False, False),
+    ]
+    sub = make_subscription(tabs=["videos"], members_only="download")
+    rows = discovery.preview_subscription(sub, general, paths, 5, {"m2"})["targets"][0]["items"]
+    assert [r["skipped_members"] for r in rows] == [False, False, False]

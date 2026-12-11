@@ -27,6 +27,7 @@ export function emptyDraft(): SubscriptionDraft {
     playlist_newest: "end",
     enabled: true,
     first_run: true,
+    members_only: "skip",
     rules: [newRule("audio")],
   };
 }
@@ -43,6 +44,7 @@ export function toDraft(sub: Subscription): SubscriptionDraft {
     playlist_newest: sub.playlist_newest,
     enabled: sub.enabled,
     first_run: sub.first_run,
+    members_only: sub.members_only ?? "skip",
     rules: sub.rules.map((rule) => ({ ...rule, tabs: [...rule.tabs] })),
   };
 }

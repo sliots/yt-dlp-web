@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -41,6 +42,8 @@ class DownloadTask:
     exclude: str
     playlist_items: str
     first_run: bool
+    skip_members: bool = True
+    skip_ids: tuple[str, ...] = ()
 
     @property
     def label(self) -> str:
@@ -79,8 +82,11 @@ def build_tasks(
     subscription: Subscription,
     general: GeneralSettings,
     paths: Paths,
+    known_members: Collection[str] = (),
 ) -> list[DownloadTask]:
     source = canonical_source(subscription.url)
+    skip_members = subscription.members_only == "skip"
+    skip_ids = tuple(sorted(known_members)) if skip_members else ()
     limit = general.first_run_limit if subscription.first_run else general.normal_limit
     items = playlist_items(subscription, limit)
     base_dir = paths.download_root / subscription.folder
@@ -106,6 +112,8 @@ def build_tasks(
                     exclude=rule.exclude,
                     playlist_items=items,
                     first_run=subscription.first_run,
+                    skip_members=skip_members,
+                    skip_ids=skip_ids,
                 )
             )
     return tasks
@@ -116,8 +124,24 @@ def _quote_filter_value(pattern: str) -> str:
     return '"' + pattern.replace("&", r"\&").replace('"', r"\"") + '"'
 
 
-def match_filter(include: str, exclude: str) -> str:
+VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
+
+
+def match_filter(
+    include: str,
+    exclude: str,
+    *,
+    skip_members: bool = False,
+    skip_ids: Collection[str] = (),
+) -> str:
     parts = ["!is_live", "live_status!=is_upcoming"]
+    if skip_members:
+        # Channel listings mark members-only entries, so yt-dlp drops them
+        # before requesting the video page.
+        parts.append("availability!=subscriber_only")
+        ids = sorted(vid for vid in skip_ids if VIDEO_ID_RE.fullmatch(vid))
+        if ids:
+            parts.append(f"id!~={_quote_filter_value('^(?:' + '|'.join(ids) + ')$')}")
     if include:
         parts.append(f"title~={_quote_filter_value(include)}")
     if exclude:
@@ -210,7 +234,12 @@ def download_command(
         str(paths.archive_file),
         "--embed-metadata",
         "--match-filters",
-        match_filter(task.include, task.exclude),
+        match_filter(
+            task.include,
+            task.exclude,
+            skip_members=task.skip_members,
+            skip_ids=task.skip_ids,
+        ),
         "--sleep-requests",
         f"{general.sleep_requests:g}",
         "--yes-playlist",
@@ -273,6 +302,7 @@ MEMBER_ONLY_PATTERNS = (
 LONG_FILENAME_PATTERNS = ("File name too long", "Errno 36")
 BENIGN_WARNINGS = ("Cannot update utime of file", "Retrying (")
 TAB_MISSING_RE = re.compile(r"does not have an? (\w+) tab")
+ERROR_VIDEO_ID_RE = re.compile(r"\[youtube\] ([A-Za-z0-9_-]{11}):")
 
 
 @dataclass(frozen=True)
@@ -296,7 +326,8 @@ def parse_line(line: str) -> ParsedLine:
     if "does not pass filter" in line or "upload date is not in range" in line:
         return ParsedLine("filtered", line)
     if any(pattern in line for pattern in MEMBER_ONLY_PATTERNS):
-        return ParsedLine("member_only", line)
+        video = ERROR_VIDEO_ID_RE.search(line)
+        return ParsedLine("member_only", line, detail=video.group(1) if video else "")
     if any(pattern in line for pattern in LONG_FILENAME_PATTERNS):
         return ParsedLine("filename_too_long", line)
     tab = TAB_MISSING_RE.search(line)

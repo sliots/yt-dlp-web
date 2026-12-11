@@ -84,6 +84,8 @@ def test_create_and_list_subscription(client, manager):
     assert [r["media"] for r in item["rules"]] == ["audio", "video"]
     assert all(r["id"] for r in item["rules"])
     assert item["runtime"] == {"state": "idle"}
+    assert item["members_only"] == "skip"
+    assert item["known_members"] == 0
     assert item["output_path"].endswith("/downloads/Alice")
     assert stat.S_IMODE(manager.paths.config_file.stat().st_mode) == 0o600
 
@@ -130,11 +132,12 @@ def test_update_keeps_rule_ids(client):
     item = client.get("/api/v1/subscriptions").json()["items"][0]
     rules = item["rules"]
     rules[0]["include"] = "(?i)sleep"
-    body = draft(rules=rules, enabled=False)
+    body = draft(rules=rules, enabled=False, members_only="download")
     response = client.put(f"/api/v1/subscriptions/{sub_id}", json=body)
     assert response.status_code == 200, response.text
     updated = response.json()["items"][0]
     assert updated["enabled"] is False
+    assert updated["members_only"] == "download"
     assert [r["id"] for r in updated["rules"]] == [r["id"] for r in rules]
     assert updated["rules"][0]["include"] == "(?i)sleep"
     assert client.put("/api/v1/subscriptions/nope", json=body).status_code == 404

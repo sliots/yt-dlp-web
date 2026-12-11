@@ -48,6 +48,10 @@ class Paths:
         return self.config_dir / "loop_state.json"
 
     @property
+    def members_file(self) -> Path:
+        return self.config_dir / "members_only.json"
+
+    @property
     def log_file(self) -> Path:
         return self.config_dir / "download.log"
 

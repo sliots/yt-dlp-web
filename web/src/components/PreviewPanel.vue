@@ -42,7 +42,7 @@ const totals = computed(() => {
   for (const target of props.result?.targets ?? []) {
     for (const item of target.items) {
       items += 1;
-      if (item.winner_rule_id && !item.live) {
+      if (item.winner_rule_id && !item.live && !item.skipped_members) {
         matched += 1;
         if (!item.archived) fresh += 1;
       }
@@ -91,6 +91,7 @@ const totals = computed(() => {
               <a :href="item.url" target="_blank" rel="noopener noreferrer" class="preview-title">{{ item.title || item.id }}</a>
               <span class="preview-result">
                 <span v-if="item.live" class="badge" data-tone="neutral">直播中/预定，跳过</span>
+                <span v-else-if="item.skipped_members" class="badge" data-tone="neutral">会员限定，跳过</span>
                 <template v-else-if="winner(item.winner_rule_id)">
                   <span class="chip" :data-media="winner(item.winner_rule_id)!.media">
                     <Icon :name="winner(item.winner_rule_id)!.media === 'video' ? 'video' : 'music'" :size="12" />
@@ -99,6 +100,7 @@ const totals = computed(() => {
                   <span v-if="item.matched_rule_ids.length > 1" class="muted small" :title="`同时匹配：${others(item.matched_rule_ids)}`">
                     +{{ item.matched_rule_ids.length - 1 }}
                   </span>
+                  <span v-if="item.members_only" class="badge" data-tone="accent">会员</span>
                   <span v-if="item.archived" class="badge" data-tone="neutral">已下载</span>
                 </template>
                 <span v-else class="badge" data-tone="neutral">不匹配</span>
