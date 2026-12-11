@@ -1,8 +1,10 @@
-# PO Token integration (v3)
+# PO Token integration (v4)
 
-The default download path keeps the configured file/browser cookies and uses
-YouTube's `web_creator` client with the bgutil HTTP PO Token provider. Disabling
-PO Token in Settings restores yt-dlp's default client selection.
+Downloads use the configured file/browser cookies, yt-dlp's default YouTube
+client selection, and the bgutil HTTP PO Token provider whenever yt-dlp asks
+for a token. v3 forced `player_client=web_creator`; with a logged-in account
+that client now gets HTTP 403 on media URLs, so v4 no longer forces a client.
+Set "YouTube 客户端（高级）" in Settings only to pin specific clients.
 
 ## Deployment
 
@@ -19,9 +21,9 @@ The WebUI requires `APP_TOKEN` for every `/api/v1/*` request and for the
 `/ws/logs` token query parameter. Do not expose the WebSocket URL to logging
 middleware that records query strings.
 
-The GUI image installs the provider plugin ZIP for the standalone yt-dlp binary.
+The yt-dlp-web image installs the provider plugin ZIP for the standalone yt-dlp binary.
 The plugin and sidecar are both pinned to 2.0.2; update them together in the
-Dockerfile and Compose file. Updating yt-dlp from the GUI does not update either.
+Dockerfile and Compose file. Updating yt-dlp from the web UI does not update either.
 
 Existing config files acquire `po_token_enabled = true` and
 `po_token_base_url = "http://bgutil-provider:4416"` through default merging.
@@ -29,7 +31,7 @@ Settings changes apply to the next download round. Keep valid logged-in cookies
 and the existing browser profile mount or cookies.txt file.
 
 For an existing single-container deployment, start the provider on the same Docker
-network and set its reachable HTTP address in Settings. Replacing only the GUI
+network and set its reachable HTTP address in Settings. Replacing only the yt-dlp-web
 image does not start the provider.
 
 Do not publish provider port 4416 publicly: the service is unauthenticated.
@@ -43,7 +45,7 @@ That proxy must be reachable from BOTH containers; localhost is container-local.
 
 `docker-compose.wsl.yml` preserves port 55595, data directories and
 read-only Firefox profile mount. It pulls
-`ghcr.io/sliots/yt-dlp-gui:nightly` on startup. Publish source changes through the
+`ghcr.io/sliots/yt-dlp-web:nightly` on startup. Publish source changes through the
 manual GitHub Actions image workflow before updating the deployment.
 Set `APP_TOKEN` and `FIREFOX_PROFILE_PATH` in the checkout's `.env` before running
 these commands in Ubuntu. Find the actual profile directory in Firefox
@@ -57,7 +59,7 @@ The profile directory must already exist. Compose mounts it read-only at
 `/firefox-profile` and will not create a missing host directory.
 
 ```sh
-cd /mnt/c/dev/yt-dlp-gui
+cd /mnt/c/dev/yt-dlp-web
 sudo docker compose -f docker-compose.wsl.yml config --quiet
 sudo docker compose -f docker-compose.wsl.yml up -d
 ```
@@ -71,7 +73,7 @@ For the browser cookie mode, keep `cookies_source = "browser"`,
 in Settings. Keep PO Token enabled and the service address
 `http://bgutil-provider:4416`.
 
-Use `-f docker-compose.wsl.yml` and service name `app` instead of `yt-dlp-gui`
+Use `-f docker-compose.wsl.yml` and service name `app` instead of `yt-dlp-web`
 in the verification command below.
 
 ### Single Video Check
@@ -79,10 +81,9 @@ in the verification command below.
 First test one known accessible video without downloading media:
 
 ```sh
-docker compose exec yt-dlp-gui /usr/local/bin/yt-dlp \
+docker compose exec yt-dlp-web /usr/local/bin/yt-dlp \
   --plugin-dirs /opt/yt-dlp-plugins \
   --cookies /app/config/cookies.txt \
-  --extractor-args 'youtube:player_client=web_creator' \
   --extractor-args 'youtubepot-bgutilhttp:base_url=http://bgutil-provider:4416' \
   --simulate --verbose 'https://www.youtube.com/watch?v=VIDEO_ID'
 ```
@@ -90,10 +91,10 @@ docker compose exec yt-dlp-gui /usr/local/bin/yt-dlp \
 Substitute your actual cookies path, or use `--cookies-from-browser` with the same
 browser/profile specification configured in Settings. Add your configured
 `--proxy` when applicable. Expect `bgutil:http-2.0.2` in the provider list and a
-message about generating a PO Token for `web_creator` when a token is requested.
+message about generating a PO Token when a token is requested.
 Never share cookies or unredacted verbose logs.
 
-Provider warnings now remain visible in the GUI logs. If downloads fail, check
+Provider warnings now remain visible in the yt-dlp-web logs. If downloads fail, check
 provider health, matching versions, proxy reachability, account access and cookie
 expiry. No anonymous fallback is performed. PO Tokens do not grant membership,
 bypass access permissions, or guarantee that YouTube bot checks will succeed.

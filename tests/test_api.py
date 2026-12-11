@@ -1,314 +1,231 @@
 from __future__ import annotations
 
-import io
-import threading
-from unittest.mock import AsyncMock, MagicMock
+import stat
+from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app.auth import TokenAuth
-from app.download_manager import DownloadManager
+from app.config_store import ConfigStore
+from app.logs import LogBroadcaster
 from app.main import create_app
-from app.routes.api import build_router
-from app.websocket_manager import LogBroadcaster
+from app.manager import DownloadManager
 
 TOKEN = "t" * 32
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
-CHANNEL_ID = "11111111-1111-4111-8111-111111111111"
+PL = "PL" + "p" * 32
+COOKIES = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tvalue\n"
 
 
-@pytest.fixture
-def base_config():
-    return {
-        "schema_version": 3,
-        "general": {
-            "output_base_path": "/downloads",
-            "proxy_url": "",
-            "sleep_requests": 5,
-            "sleep_time": "5s",
-            "wait_time_minutes": 360,
-            "quiet_mode": False,
-            "dateafter": "20000101",
-            "download_archive": "archive.txt",
-            "filename_format": "[%(title)s].%(ext)s",
-            "first_run_timeout": 360,
-            "normal_timeout": 60,
-            "cookies_source": "file",
-            "cookies_file_path": "/app/config/cookies.txt",
-            "cookies_browser": "firefox",
-            "cookies_browser_profile": "",
-            "cookies_browser_container": "",
-            "po_token_enabled": True,
-            "po_token_base_url": "http://bgutil-provider:4416",
-            "log_max_history": 200,
-        },
-        "download_limits": {"normal_limit": 20, "first_run_limit": 99999},
-        "channels": [],
+def draft(**overrides):
+    value = {
+        "name": "Alice",
+        "url": "https://www.youtube.com/@alice/videos",
+        "folder": "Alice",
+        "tabs": ["videos", "streams"],
+        "rules": [
+            {"media": "audio", "include": "(?i)asmr"},
+            {"media": "video", "include": "歌枠"},
+        ],
     }
-
-
-@pytest.fixture
-def manager(tmp_path):
-    value = MagicMock(spec=DownloadManager)
-    value.status = {"state": "idle", "active": False}
-    value.config_lock = threading.RLock()
-    value.config_path = tmp_path / "config.toml"
-    value.channel_runtimes.return_value = {}
-    value.channel_runtime.side_effect = lambda channel_id: {
-        "channel_id": channel_id,
-        "state": "idle",
-        "percent": 0.0,
-    }
-    value.start_once = AsyncMock(return_value={"ok": True})
-    value.start_loop = AsyncMock(return_value={"ok": True})
-    value.start_first_only = AsyncMock(return_value={"ok": True})
-    value.start_selected = AsyncMock(return_value={"ok": True})
-    value.stop = AsyncMock(return_value={"ok": True})
-    value.update_ytdlp = AsyncMock(return_value={"ok": True})
-    value.resolve_channel = AsyncMock(return_value={"ok": True})
-    value.test_channel = AsyncMock(return_value={"ok": True, "message": "ok"})
+    value.update(overrides)
     return value
 
 
 @pytest.fixture
-def client(manager, base_config):
-    app = FastAPI()
-    app.include_router(build_router(manager, base_config, TokenAuth(TOKEN)))
-    return TestClient(app)
+def manager(paths):
+    store = ConfigStore(paths.config_file)
+    value = DownloadManager(store, paths, LogBroadcaster())
+    value.start = AsyncMock(return_value={"ok": True})
+    value.stop = AsyncMock(return_value={"ok": True})
+    return value
 
 
-def add_channel(client, **overrides):
-    body = {
-        "folder_name": "Example",
-        "youtube_id": "@example",
-        "vid_type": "videos",
-        "dl_type": "audio",
-        **overrides,
-    }
-    return client.post("/api/v1/channels", json=body, headers=HEADERS)
+@pytest.fixture
+def client(manager):
+    app = create_app(manager, LogBroadcaster(), TokenAuth(TOKEN), autostart=False)
+    with TestClient(app) as test_client:
+        test_client.headers.update(HEADERS)
+        yield test_client
 
 
-def test_api_requires_bearer_token(client):
-    response = client.get("/api/v1/channels")
+def create(client, **overrides) -> str:
+    response = client.post("/api/v1/subscriptions", json=draft(**overrides))
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def test_auth_required(client):
+    assert client.get("/api/health").status_code == 200
+    response = client.get("/api/v1/status", headers={"Authorization": "Bearer wrong"})
     assert response.status_code == 401
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws/logs?token=wrong") as ws:
+            ws.receive_json()
 
 
-def test_auth_check(client):
-    response = client.get("/api/v1/auth/check", headers=HEADERS)
+def test_security_headers_and_missing_frontend(client):
+    response = client.get("/")
     assert response.status_code == 200
-    assert response.json() == {"ok": True}
+    assert "script-src 'self'" in response.headers["content-security-policy"]
+    assert "npm run build" in response.text
 
 
-def test_add_list_patch_and_delete_channel(client):
-    added = add_channel(client)
-    assert added.status_code == 200
-    item = added.json()["items"][0]
-    assert item["youtube_id"] == "example"
-    assert item["runtime"]["state"] == "idle"
+def test_create_and_list_subscription(client, manager):
+    sub_id = create(client)
+    items = client.get("/api/v1/subscriptions").json()["items"]
+    assert len(items) == 1
+    item = items[0]
+    assert item["id"] == sub_id
+    assert item["kind"] == "channel"
+    assert item["url"] == "https://www.youtube.com/@alice"
+    assert [r["media"] for r in item["rules"]] == ["audio", "video"]
+    assert all(r["id"] for r in item["rules"])
+    assert item["runtime"] == {"state": "idle"}
+    assert item["output_path"].endswith("/downloads/Alice")
+    assert stat.S_IMODE(manager.paths.config_file.stat().st_mode) == 0o600
 
-    patched = client.patch(
-        f"/api/v1/channels/{item['channel_id']}",
-        json={"folder_name": "Renamed", "filter_enabled": True},
-        headers=HEADERS,
+
+def test_same_source_with_different_rules_is_allowed(client):
+    first = create(client)
+    second = create(client, name="Alice video", folder="Alice", rules=[{"media": "video"}])
+    items = {item["id"]: item for item in client.get("/api/v1/subscriptions").json()["items"]}
+    assert items[first]["same_source"] == [second]
+    assert items[second]["same_folder"] == [first]
+
+
+def test_playlist_subscription(client):
+    sub_id = create(
+        client, name="Mix", url=f"https://www.youtube.com/watch?v=x&list={PL}", folder="Mix"
     )
-    assert patched.status_code == 200
-    assert patched.json()["items"][0]["folder_name"] == "Renamed"
-    assert patched.json()["items"][0]["filter_enabled"] is True
-
-    deleted = client.delete(
-        f"/api/v1/channels/{item['channel_id']}",
-        headers=HEADERS,
-    )
-    assert deleted.status_code == 200
-    assert deleted.json()["items"] == []
+    item = client.get("/api/v1/subscriptions").json()["items"][0]
+    assert item["id"] == sub_id
+    assert item["kind"] == "playlist"
+    assert item["tabs"] == []
+    assert item["playlist_newest"] == "end"
 
 
-def test_channel_input_accepts_url(client):
-    response = add_channel(
-        client,
-        youtube_id="https://www.youtube.com/@Example/videos",
-    )
-    item = response.json()["items"][0]
-    assert item["youtube_id"] == "Example"
-    assert item["source_url"] == "https://www.youtube.com/@Example"
+def test_validation_errors_point_at_fields(client):
+    bad_regex = draft(rules=[{"media": "audio"}, {"media": "video", "include": "("}])
+    response = client.post("/api/v1/subscriptions", json=bad_regex)
+    assert response.status_code == 422
+    locs = [error["loc"] for error in response.json()["detail"]]
+    assert ["body", "rules", 1, "include"] in locs
 
+    response = client.post("/api/v1/subscriptions", json=draft(url="https://example.com/x"))
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "url"]
 
-def test_channel_input_preserves_verified_metadata(client):
-    response = add_channel(
-        client,
-        youtube_id="UC12345678901234567890",
-        youtube_channel_id="UC12345678901234567890",
-        channel_title="Verified Channel",
-        resolved_at="2026-09-17T12:00:00Z",
-    )
-    item = response.json()["items"][0]
-    assert item["channel_title"] == "Verified Channel"
-    assert item["resolved_at"] == "2026-09-17T12:00:00Z"
+    response = client.post("/api/v1/subscriptions", json=draft(folder="../etc"))
+    assert response.json()["detail"][0]["loc"] == ["body", "folder"]
 
-
-@pytest.mark.parametrize("folder", ["../escape", "/absolute", "a/b", "a\\b"])
-def test_channel_rejects_path_escape(client, folder):
-    response = add_channel(client, folder_name=folder)
+    response = client.post("/api/v1/subscriptions", json=draft(rules=[]))
     assert response.status_code == 422
 
 
-def test_duplicate_channel_returns_conflict(client):
-    assert add_channel(client).status_code == 200
-    response = add_channel(client, folder_name="Other")
-    assert response.status_code == 409
+def test_update_keeps_rule_ids(client):
+    sub_id = create(client)
+    item = client.get("/api/v1/subscriptions").json()["items"][0]
+    rules = item["rules"]
+    rules[0]["include"] = "(?i)sleep"
+    body = draft(rules=rules, enabled=False)
+    response = client.put(f"/api/v1/subscriptions/{sub_id}", json=body)
+    assert response.status_code == 200, response.text
+    updated = response.json()["items"][0]
+    assert updated["enabled"] is False
+    assert [r["id"] for r in updated["rules"]] == [r["id"] for r in rules]
+    assert updated["rules"][0]["include"] == "(?i)sleep"
+    assert client.put("/api/v1/subscriptions/nope", json=body).status_code == 404
 
 
-def test_handle_and_url_are_duplicates(client):
-    assert add_channel(client, youtube_id="@Example").status_code == 200
-    response = add_channel(
-        client,
-        folder_name="Other",
-        youtube_id="https://www.youtube.com/@Example/videos",
-    )
-    assert response.status_code == 409
+def test_order_bulk_and_delete(client):
+    a = create(client, name="A", folder="A")
+    b = create(client, name="B", folder="B")
+    c = create(client, name="C", folder="C")
+    response = client.put("/api/v1/subscriptions/order", json={"ids": [c, a, b]})
+    assert [i["id"] for i in response.json()["items"]] == [c, a, b]
+    assert client.put("/api/v1/subscriptions/order", json={"ids": [c, a]}).status_code == 409
+    assert client.put("/api/v1/subscriptions/order", json={"ids": [c, a, a]}).status_code == 409
 
-
-def test_reorder_requires_complete_unique_permutation(client, base_config):
-    first = add_channel(client).json()["items"][0]
-    second = add_channel(
-        client,
-        folder_name="Second",
-        youtube_id="@second",
-    ).json()["items"][1]
-
-    invalid = client.put(
-        "/api/v1/channels/order",
-        json={"channel_ids": [first["channel_id"]]},
-        headers=HEADERS,
-    )
-    assert invalid.status_code == 409
-
-    valid = client.put(
-        "/api/v1/channels/order",
-        json={"channel_ids": [second["channel_id"], first["channel_id"]]},
-        headers=HEADERS,
-    )
-    assert valid.status_code == 200
-    assert [item["channel_id"] for item in valid.json()["items"]] == [
-        second["channel_id"],
-        first["channel_id"],
-    ]
-
-
-def test_bulk_actions_are_atomic(client, manager):
-    first = add_channel(client).json()["items"][0]
-    second = add_channel(
-        client,
-        folder_name="Second",
-        youtube_id="@second",
-    ).json()["items"][1]
-
+    response = client.post("/api/v1/subscriptions/bulk", json={"action": "disable", "ids": [a, b]})
+    assert [i["enabled"] for i in response.json()["items"]] == [True, False, False]
     response = client.post(
-        "/api/v1/channels/bulk-actions",
-        json={
-            "action": "set_dl_type",
-            "channel_ids": [first["channel_id"], second["channel_id"]],
-            "dl_type": "video",
-        },
-        headers=HEADERS,
+        "/api/v1/subscriptions/bulk", json={"action": "first_run_off", "ids": [c]}
     )
-    assert response.status_code == 200
-    assert all(item["dl_type"] == "video" for item in response.json()["items"])
+    assert response.json()["items"][0]["first_run"] is False
+    response = client.post("/api/v1/subscriptions/bulk", json={"action": "delete", "ids": [a, c]})
+    assert [i["id"] for i in response.json()["items"]] == [b]
+    bad = client.post("/api/v1/subscriptions/bulk", json={"action": "delete", "ids": ["x"]})
+    assert bad.status_code == 404
 
-    missing = client.post(
-        "/api/v1/channels/bulk-actions",
-        json={
-            "action": "enable",
-            "channel_ids": [CHANNEL_ID],
-            "enabled": True,
-        },
-        headers=HEADERS,
-    )
+    assert client.delete(f"/api/v1/subscriptions/{b}").json()["items"] == []
+    assert client.delete(f"/api/v1/subscriptions/{b}").status_code == 404
+
+
+def test_runs(client, manager):
+    a = create(client)
+    assert client.post("/api/v1/runs", json={"mode": "once"}).json() == {"ok": True}
+    manager.start.assert_awaited_with("once", None)
+    client.post("/api/v1/runs", json={"mode": "selected", "subscription_ids": [a]})
+    manager.start.assert_awaited_with("selected", [a])
+    missing = client.post("/api/v1/runs", json={"mode": "selected", "subscription_ids": ["x"]})
     assert missing.status_code == 404
+    client.post("/api/v1/subscriptions/bulk", json={"action": "disable", "ids": [a]})
+    disabled = client.post("/api/v1/runs", json={"mode": "selected", "subscription_ids": [a]})
+    assert disabled.status_code == 409
+    assert client.post("/api/v1/runs/stop").json() == {"ok": True}
+    assert client.post("/api/v1/runs", json={"mode": "bad"}).status_code == 422
 
 
-@pytest.mark.asyncio
-async def test_bulk_run_rejects_disabled(client, manager):
-    item = add_channel(client, enabled=False).json()["items"][0]
-    response = client.post(
-        "/api/v1/channels/bulk-actions",
-        json={"action": "run", "channel_ids": [item["channel_id"]]},
-        headers=HEADERS,
-    )
-    assert response.status_code == 409
+def test_status_shape(client):
+    status = client.get("/api/v1/status").json()
+    assert status["state"] == "idle"
+    assert {"progress", "next_run_at", "current_run", "last_run"} <= set(status)
 
 
-def test_config_patch_only_updates_provided_fields(client, base_config):
-    response = client.patch(
-        "/api/v1/config",
-        json={"normal_limit": 7, "proxy_url": "http://proxy:8080"},
-        headers=HEADERS,
-    )
+def test_settings_patch(client):
+    response = client.patch("/api/v1/settings", json={"normal_limit": 5, "proxy_url": " http://p "})
     assert response.status_code == 200
-    assert base_config["download_limits"]["normal_limit"] == 7
-    assert base_config["general"]["proxy_url"] == "http://proxy:8080"
-    assert base_config["general"]["sleep_time"] == "5s"
+    general = response.json()["general"]
+    assert general["normal_limit"] == 5
+    assert general["proxy_url"] == "http://p"
+    assert general["wait_time_minutes"] == 360
+    bad = client.patch("/api/v1/settings", json={"sleep_time": "soon"})
+    assert bad.status_code == 422
+    assert bad.json()["detail"][0]["loc"][-1] == "sleep_time"
+    settings = client.get("/api/v1/settings").json()
+    assert settings["general"]["normal_limit"] == 5
+    assert settings["paths"]["download_root"].endswith("downloads")
 
 
-def test_cookie_upload_validates_format_and_limit(client, tmp_path, monkeypatch):
-    cookie_path = tmp_path / "cookies.txt"
-    monkeypatch.setenv("COOKIES_FILE", str(cookie_path))
-
-    invalid = client.post(
-        "/api/v1/cookies",
-        files={"file": ("cookies.txt", io.BytesIO(b"not a cookie"), "text/plain")},
-        headers=HEADERS,
+def test_cookies(client, manager):
+    assert client.get("/api/v1/settings").json()["cookies_file_exists"] is False
+    assert client.post("/api/v1/cookies/text", json={"content": "nope"}).status_code == 422
+    response = client.post("/api/v1/cookies/text", json={"content": COOKIES})
+    assert response.json()["cookies_file_exists"] is True
+    assert stat.S_IMODE(manager.paths.cookies_file.stat().st_mode) == 0o600
+    upload = client.post(
+        "/api/v1/cookies", files={"file": ("c.txt", COOKIES.encode(), "text/plain")}
     )
-    assert invalid.status_code == 422
-
-    too_large = client.post(
-        "/api/v1/cookies",
-        files={"file": ("cookies.txt", io.BytesIO(b"x" * (1024 * 1024 + 1)), "text/plain")},
-        headers=HEADERS,
-    )
-    assert too_large.status_code == 413
-
-    line = b".example.com\tTRUE\t/\tFALSE\t0\tname\tvalue\n"
-    valid = client.post(
-        "/api/v1/cookies",
-        files={"file": ("cookies.txt", io.BytesIO(line), "text/plain")},
-        headers=HEADERS,
-    )
-    assert valid.status_code == 200
-    assert cookie_path.exists()
+    assert upload.status_code == 200
 
 
-def test_unknown_channel_returns_404(client):
-    response = client.patch(
-        f"/api/v1/channels/{CHANNEL_ID}",
-        json={"enabled": False},
-        headers=HEADERS,
-    )
-    assert response.status_code == 404
+def test_resolve_and_preview(client, manager):
+    manager.resolve = AsyncMock(return_value={"ok": True, "kind": "channel"})
+    assert client.post("/api/v1/sources/resolve", json={"input": "@a"}).json()["ok"] is True
 
+    async def bad(value):
+        raise ValueError("仅支持 YouTube")
 
-def test_websocket_requires_token(manager, base_config):
-    app = create_app(
-        manager,
-        LogBroadcaster(),
-        base_config,
-        TokenAuth(TOKEN),
-    )
-    with TestClient(app) as client:
-        with pytest.raises(WebSocketDisconnect) as exc:
-            with client.websocket_connect("/ws/logs?token=wrong"):
-                pass
-        assert exc.value.code == 1008
-        with client.websocket_connect(f"/ws/logs?token={TOKEN}") as socket:
-            socket.close()
+    manager.resolve = bad
+    response = client.post("/api/v1/sources/resolve", json={"input": "https://x.com"})
+    assert response.status_code == 422
 
-
-def test_security_headers(manager, base_config):
-    app = create_app(manager, LogBroadcaster(), base_config, TokenAuth(TOKEN))
-    with TestClient(app) as client:
-        response = client.get("/api/health")
-    assert response.headers["referrer-policy"] == "no-referrer"
-    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+    manager.preview = AsyncMock(return_value={"ok": True, "targets": []})
+    response = client.post("/api/v1/preview", json={"subscription": draft(), "limit": 5})
+    assert response.json() == {"ok": True, "targets": []}
+    sub, limit = manager.preview.await_args.args
+    assert sub.url == "https://www.youtube.com/@alice"
+    assert limit == 5

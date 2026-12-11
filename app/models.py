@@ -1,39 +1,63 @@
+"""Persistent configuration schema (v4) and runtime models."""
+
 from __future__ import annotations
 
 import re
 from datetime import datetime
-from pathlib import Path
-from typing import Literal
-from urllib.parse import urlparse
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-ASMR_TITLE_FILTER = r"(?i)(ASMR|安眠|KU100|asmr|Asmr)"
+from app.sources import canonical_source
 
-ChannelVideoType = Literal["videos", "streams", "shorts"]
-ChannelDownloadType = Literal["audio", "video"]
-ChannelRuntimeState = Literal[
-    "idle",
-    "queued",
-    "running",
-    "success",
-    "warning",
-    "error",
-    "stopped",
-    "disabled",
-]
-RunOutcome = Literal["success", "partial", "failed", "stopped"]
+SCHEMA_VERSION = 4
+ASMR_PATTERN = r"(?i)(ASMR|安眠|KU100)"
+
+SourceKind = Literal["channel", "playlist"]
+ChannelTab = Literal["videos", "streams", "shorts"]
+MediaType = Literal["video", "audio"]
+PlaylistNewest = Literal["start", "end"]
+CHANNEL_TABS: tuple[ChannelTab, ...] = ("videos", "streams", "shorts")
 
 
-def validate_safe_folder_name(value: str) -> str:
+def new_id() -> str:
+    return str(uuid4())
+
+
+def validate_uuid(value: str) -> str:
+    try:
+        UUID(value)
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("必须是 UUID") from exc
+    return value
+
+
+UUIDStr = Annotated[str, AfterValidator(validate_uuid)]
+
+
+def validate_path_segment(value: str, *, allow_empty: bool = False) -> str:
     value = value.strip()
     if not value:
+        if allow_empty:
+            return ""
         raise ValueError("文件夹名称不能为空")
-    if value in {".", ".."} or "/" in value or "\\" in value or "\x00" in value:
-        raise ValueError("文件夹名称必须是单一目录名")
+    if value in {".", ".."} or any(char in value for char in ("/", "\\", "\x00")):
+        raise ValueError("文件夹名称必须是单一目录名，不能包含 / 或 \\")
     if len(value) > 200:
         raise ValueError("文件夹名称不能超过 200 个字符")
+    return value
+
+
+def validate_regex(value: str) -> str:
+    value = value.strip()
+    if len(value) > 1000:
+        raise ValueError("正则表达式不能超过 1000 个字符")
+    if value:
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise ValueError(f"正则表达式无效：{exc}") from exc
     return value
 
 
@@ -41,221 +65,173 @@ def validate_filename_template(value: str) -> str:
     value = value.strip()
     if not value:
         raise ValueError("文件名格式不能为空")
-    if "/" in value or "\\" in value or "\x00" in value:
+    if any(char in value for char in ("/", "\\", "\x00")):
         raise ValueError("文件名格式不能包含目录分隔符")
     if len(value) > 500:
         raise ValueError("文件名格式不能超过 500 个字符")
     return value
 
 
-def normalize_youtube_input(value: str) -> str:
-    return value.strip().removeprefix("@")
+class Rule(BaseModel):
+    """One download strategy inside a subscription.
 
+    Rules may overlap. Every rule shares the global download archive, and video
+    rules run before audio rules, so a video matched by both is kept as video.
+    """
 
-def parse_channel_input(value: str) -> dict[str, str | None]:
-    raw = value.strip()
-    if not raw:
-        raise ValueError("YouTube 频道不能为空")
+    model_config = ConfigDict(extra="ignore")
 
-    result: dict[str, str | None] = {
-        "youtube_id": normalize_youtube_input(raw),
-        "youtube_channel_id": None,
-        "source_url": None,
-    }
-
-    candidate = raw if "://" in raw else f"https://{raw}" if raw.startswith("www.") else ""
-    if candidate:
-        parsed = urlparse(candidate)
-        host = parsed.netloc.lower().removeprefix("www.")
-        if host not in {"youtube.com", "m.youtube.com", "music.youtube.com"}:
-            raise ValueError("仅支持 YouTube 频道地址")
-        parts = [part for part in parsed.path.split("/") if part]
-        if not parts:
-            raise ValueError("频道地址缺少频道标识")
-
-        if (
-            parts[0] == "channel"
-            and len(parts) >= 2
-            and re.fullmatch(r"UC[A-Za-z0-9_-]{20,}", parts[1])
-        ):
-            result["youtube_id"] = parts[1]
-            result["youtube_channel_id"] = parts[1]
-            result["source_url"] = f"https://www.youtube.com/channel/{parts[1]}"
-        elif parts[0].startswith("@"):
-            handle = normalize_youtube_input(parts[0])
-            result["youtube_id"] = handle
-            result["source_url"] = f"https://www.youtube.com/@{handle}"
-        elif parts[0] in {"c", "user"} and len(parts) >= 2:
-            result["youtube_id"] = parts[1]
-            result["source_url"] = f"https://www.youtube.com/{parts[0]}/{parts[1]}"
-        else:
-            raise ValueError("无法识别 YouTube 频道地址")
-    else:
-        youtube_id = str(result["youtube_id"] or "")
-        if re.fullmatch(r"UC[A-Za-z0-9_-]{20,}", youtube_id):
-            result["youtube_channel_id"] = youtube_id
-            result["source_url"] = f"https://www.youtube.com/channel/{youtube_id}"
-        elif not re.fullmatch(r"[\w.-]+", youtube_id):
-            raise ValueError("频道 Handle 只能包含字母、数字、点、下划线和连字符")
-
-    return result
-
-
-class Channel(BaseModel):
-    channel_id: str = Field(default_factory=lambda: str(uuid4()))
-    folder_name: str
-    youtube_id: str
-    youtube_channel_id: str | None = None
-    channel_title: str | None = None
-    resolved_at: datetime | None = None
-    source_url: str | None = None
-    vid_type: ChannelVideoType = "videos"
-    dl_type: ChannelDownloadType = "audio"
+    id: UUIDStr = Field(default_factory=new_id)
+    name: str = Field(default="", max_length=100)
     enabled: bool = True
-    is_first: bool = True
-    filter_enabled: bool = False
-    title_filter: str = ""
+    media: MediaType = "audio"
+    include: str = ""
+    exclude: str = ""
+    tabs: list[ChannelTab] = Field(default_factory=list)
+    subfolder: str = ""
 
-    @field_validator("channel_id")
+    @field_validator("name")
     @classmethod
-    def validate_channel_id(cls, value: str) -> str:
-        try:
-            UUID(value)
-        except (TypeError, ValueError, AttributeError) as exc:
-            raise ValueError("channel_id 必须是 UUID") from exc
-        return value
+    def _strip_name(cls, value: str) -> str:
+        return value.strip()
 
-    @field_validator("folder_name")
+    @field_validator("include", "exclude")
     @classmethod
-    def validate_folder(cls, value: str) -> str:
-        return validate_safe_folder_name(value)
+    def _check_regex(cls, value: str) -> str:
+        return validate_regex(value)
 
-    @field_validator("youtube_id")
+    @field_validator("subfolder")
     @classmethod
-    def validate_youtube_id(cls, value: str) -> str:
-        normalized = normalize_youtube_input(value)
-        if not normalized:
-            raise ValueError("YouTube 频道不能为空")
-        return normalized
+    def _check_subfolder(cls, value: str) -> str:
+        return validate_path_segment(value, allow_empty=True)
 
-    @field_validator("title_filter")
+    @field_validator("tabs")
     @classmethod
-    def validate_title_filter(cls, value: str) -> str:
+    def _unique_tabs(cls, value: list[ChannelTab]) -> list[ChannelTab]:
+        return [tab for tab in CHANNEL_TABS if tab in value]
+
+
+class Subscription(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: UUIDStr = Field(default_factory=new_id)
+    name: str = Field(min_length=1, max_length=200)
+    kind: SourceKind = "channel"
+    url: str
+    channel_id: str | None = None
+    title: str | None = None
+    resolved_at: datetime | None = None
+    folder: str
+    tabs: list[ChannelTab] = Field(default_factory=lambda: ["videos"])
+    playlist_newest: PlaylistNewest = "end"
+    enabled: bool = True
+    first_run: bool = True
+    rules: list[Rule] = Field(default_factory=lambda: [Rule()], min_length=1, max_length=20)
+
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, value: str) -> str:
         value = value.strip()
-        if len(value) > 1000:
-            raise ValueError("标题过滤规则不能超过 1000 个字符")
-        if value:
-            try:
-                re.compile(value)
-            except re.error as exc:
-                raise ValueError(f"标题过滤正则无效: {exc}") from exc
+        if not value:
+            raise ValueError("名称不能为空")
         return value
+
+    @field_validator("folder")
+    @classmethod
+    def _check_folder(cls, value: str) -> str:
+        return validate_path_segment(value)
+
+    @field_validator("tabs")
+    @classmethod
+    def _unique_tabs(cls, value: list[ChannelTab]) -> list[ChannelTab]:
+        return [tab for tab in CHANNEL_TABS if tab in value]
 
     @model_validator(mode="after")
-    def validate_filter(self):
-        if self.filter_enabled and not self.title_filter:
-            self.title_filter = ASMR_TITLE_FILTER
+    def _check_source(self):
+        source = canonical_source(self.url)
+        if source.kind != self.kind:
+            raise ValueError("来源地址与来源类型不一致")
+        self.url = source.url
+        if source.channel_id and not self.channel_id:
+            self.channel_id = source.channel_id
+        if self.kind == "channel":
+            if not self.tabs:
+                raise ValueError("频道订阅至少选择一个内容类型")
+            for rule in self.rules:
+                rule.tabs = [tab for tab in rule.tabs if tab in self.tabs]
+        else:
+            self.tabs = []
+            for rule in self.rules:
+                rule.tabs = []
+        ids = [rule.id for rule in self.rules]
+        if len(ids) != len(set(ids)):
+            raise ValueError("规则 ID 不能重复")
         return self
-
-    @property
-    def channel_url(self) -> str:
-        base = self.source_url
-        if not base:
-            if self.youtube_channel_id:
-                base = f"https://www.youtube.com/channel/{self.youtube_channel_id}"
-            else:
-                base = f"https://www.youtube.com/@{self.youtube_id}"
-        return f"{base.rstrip('/')}/{self.vid_type}"
-
-    @property
-    def output_folder(self) -> Path:
-        return Path(self.folder_name)
-
-
-class DownloadLimits(BaseModel):
-    normal_limit: int = Field(default=20, ge=1, le=99999)
-    first_run_limit: int = Field(default=99999, ge=1, le=99999)
 
 
 class GeneralSettings(BaseModel):
-    output_base_path: str = "/downloads"
-    proxy_url: str = ""
-    sleep_requests: int = Field(default=5, ge=0, le=120)
+    model_config = ConfigDict(extra="ignore")
+
+    proxy_url: str = Field(default="", max_length=2048)
+    sleep_requests: float = Field(default=5, ge=0, le=120)
     sleep_time: str = "5s"
     wait_time_minutes: int = Field(default=360, ge=1, le=99999)
-    quiet_mode: bool = False
+    autostart_loop: bool = True
     dateafter: str = Field(default="20000101", pattern=r"^\d{8}$")
-    download_archive: str = "archive.txt"
-    filename_format: str = (
-        "[%(upload_date>%Y-%m-%d)s]%(title).160B [%(id)s].%(ext)s"
-    )
-    first_run_timeout: int = Field(default=360, ge=1, le=99999)
+    filename_format: str = "[%(upload_date>%Y-%m-%d)s]%(title).160B [%(id)s].%(ext)s"
+    normal_limit: int = Field(default=20, ge=1, le=99999)
+    first_run_limit: int = Field(default=99999, ge=1, le=99999)
     normal_timeout: int = Field(default=60, ge=1, le=99999)
-    cookies_source: Literal["file", "browser"] = "file"
-    cookies_file_path: str = "/app/config/cookies.txt"
-    cookies_browser: str = "firefox"
-    cookies_browser_profile: str = ""
-    cookies_browser_container: str = ""
+    first_run_timeout: int = Field(default=360, ge=1, le=99999)
+    cookies_source: Literal["file", "browser", "none"] = "file"
+    cookies_browser: str = Field(default="firefox", pattern=r"^[a-z]+$")
+    cookies_browser_profile: str = Field(default="", max_length=1024)
+    cookies_browser_container: str = Field(default="", max_length=200)
     po_token_enabled: bool = True
     po_token_base_url: str = Field(
         default="http://bgutil-provider:4416",
         pattern=r"^https?://[^\s;,?#]+$",
         max_length=2048,
     )
-    log_max_history: int = Field(default=200, ge=10, le=9999)
+    youtube_player_client: str = Field(default="", max_length=200, pattern=r"^[a-z_,\-]*$")
+    log_max_history: int = Field(default=500, ge=10, le=9999)
+
+    @field_validator("proxy_url", "cookies_browser_profile", "cookies_browser_container")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
 
     @field_validator("filename_format")
     @classmethod
-    def validate_filename_format(cls, value: str) -> str:
+    def _check_template(cls, value: str) -> str:
         return validate_filename_template(value)
 
     @field_validator("sleep_time")
     @classmethod
-    def validate_sleep_time(cls, value: str) -> str:
+    def _check_sleep(cls, value: str) -> str:
         value = value.strip()
         if not re.fullmatch(r"\d+(?:\.\d+)?[smh]?", value):
-            raise ValueError("休眠时间格式应为 5、5s、1m 或 0.5h")
+            raise ValueError("格式应为 5、5s、1m 或 0.5h")
         return value
 
 
 class AppConfig(BaseModel):
-    schema_version: int = 3
+    model_config = ConfigDict(extra="ignore")
+
+    schema_version: int = SCHEMA_VERSION
     general: GeneralSettings = Field(default_factory=GeneralSettings)
-    download_limits: DownloadLimits = Field(default_factory=DownloadLimits)
-    channels: list[Channel] = Field(default_factory=list)
+    subscriptions: list[Subscription] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _unique_ids(self):
+        ids = [item.id for item in self.subscriptions]
+        if len(ids) != len(set(ids)):
+            raise ValueError("订阅 ID 不能重复")
+        return self
 
 
-class ChannelRuntime(BaseModel):
-    channel_id: str
-    state: ChannelRuntimeState = "idle"
-    percent: float = 0.0
-    last_started_at: datetime | None = None
-    last_finished_at: datetime | None = None
-    last_outcome: str | None = None
-    last_error: str = ""
-    downloaded_files: int = 0
-    archive_skipped: int = 0
-    filtered_skipped: int = 0
-    member_skipped: int = 0
-    duration_seconds: float = 0.0
-    last_test_at: datetime | None = None
-    last_test_ok: bool | None = None
-    last_test_message: str = ""
-
-
-class RunSummary(BaseModel):
-    started_at: datetime
-    finished_at: datetime | None = None
-    duration_seconds: float = 0.0
-    mode: str
-    total_channels: int = 0
-    processed_channels: int = 0
-    completed_channels: int = 0
-    warning_channels: int = 0
-    downloaded_files: int = 0
-    archive_skipped: int = 0
-    filtered_skipped: int = 0
-    member_skipped: int = 0
-    hard_errors: int = 0
-    stopped: bool = False
-    outcome: RunOutcome = "success"
+def parse_duration(value: str) -> float:
+    units = {"s": 1, "m": 60, "h": 3600}
+    if value and value[-1] in units:
+        return float(value[:-1]) * units[value[-1]]
+    return float(value)

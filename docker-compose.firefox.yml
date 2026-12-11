@@ -1,0 +1,55 @@
+# Optional overlay: a Firefox container shown inside the yt-dlp-web panel ("浏览器" page).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.firefox.yml up -d
+#
+# Firefox publishes no ports. Its VNC server is reachable only on the private
+# "browser" network, and yt-dlp-web bridges it to the panel over an
+# APP_TOKEN-protected WebSocket (/ws/browser). Log in to YouTube there; downloads
+# read the profile at /firefox/profile (mounted read-only).
+services:
+  yt-dlp-web:
+    volumes:
+      - firefox-config:/firefox:ro
+    environment:
+      BROWSER_VNC_ADDR: firefox:5900
+      BROWSER_PROFILE_DIR: /firefox/profile
+    networks:
+      - default
+      - browser
+    depends_on:
+      firefox:
+        condition: service_started
+
+  firefox:
+    image: jlesage/firefox:v26.11.3
+    restart: unless-stopped
+    volumes:
+      - firefox-config:/config
+    environment:
+      # Same UID as yt-dlp-web so the read-only profile mount is readable.
+      USER_ID: "10001"
+      GROUP_ID: "10001"
+      TZ: Asia/Shanghai
+      KEEP_APP_RUNNING: "1"
+      ENABLE_CJK_FONT: "1"
+      FF_OPEN_URL: "https://www.youtube.com"
+      DISPLAY_WIDTH: "1440"
+      DISPLAY_HEIGHT: "900"
+      # The built-in web UI is not used (disabling it breaks the image's
+      # supervisor), so it only accepts connections from inside the container.
+      WEB_LOCALHOST_ONLY: "1"
+    networks:
+      - browser
+    shm_size: 2g
+    mem_limit: 2g
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  browser:
+
+volumes:
+  firefox-config:

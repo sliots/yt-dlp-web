@@ -1,6 +1,6 @@
 services:
   app:
-    image: ghcr.io/sliots/yt-dlp-gui:nightly
+    image: ghcr.io/sliots/yt-dlp-web:nightly
     pull_policy: always
     ports:
       - "${HOST_BIND_IP:-0.0.0.0}:${HOST_PORT:-55595}:8080"

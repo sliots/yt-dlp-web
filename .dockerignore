@@ -34,3 +34,8 @@ yt_downloader_gui.py
 
 # 测试
 tests/
+
+# 前端与本地数据
+web/node_modules/
+web/dist/
+tmp/

@@ -22,3 +22,10 @@ __pycache__/
 .playwright-cli/
 output/
 .env
+
+# 前端
+web/node_modules/
+web/dist/
+
+# 本地数据
+tmp/

@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.auth import TokenAuth
-from app.websocket_manager import LogBroadcaster
+from app.logs import LogBroadcaster
 
 
 def build_ws_router(broadcaster: LogBroadcaster, auth: TokenAuth) -> APIRouter:
@@ -18,6 +18,8 @@ def build_ws_router(broadcaster: LogBroadcaster, auth: TokenAuth) -> APIRouter:
             while True:
                 await ws.receive_text()
         except WebSocketDisconnect:
+            pass
+        finally:
             broadcaster.disconnect(ws)
 
     return router

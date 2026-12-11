@@ -1,12 +1,11 @@
 [project]
-name = "yt-dlp-gui"
-version = "3.0.1"
-description = "Single-user yt-dlp batch download manager"
+name = "yt-dlp-web"
+version = "4.0.0"
+description = "Self-hosted web manager for scheduled yt-dlp channel and playlist downloads"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "fastapi>=0.162.2",
-    "jinja2>=3.1.6",
     "pydantic>=2.14.3",
     "python-multipart>=0.0.33",
     "tomli-w>=1.2.0",
@@ -22,6 +21,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1.post1",
     "ruff>=0.17.4",
+    "yt-dlp>=2026.12.6",
 ]
 
 [tool.pytest.ini_options]

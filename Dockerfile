@@ -1,9 +1,17 @@
+FROM node:24-slim AS web
+
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
 FROM python:3.15.2-slim-trixie AS builder
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /uvx /bin/
 
 ARG DENO_VERSION=v2.9.8
-ARG YTDLP_VERSION=2026.11.04.232659
+ARG YTDLP_VERSION=2026.12.10.232943
 ARG BGUTIL_VERSION=2.0.2
 
 RUN apt-get update && apt-get install -y --no-install-recommends curl unzip \
@@ -40,8 +48,7 @@ COPY --from=builder /out/deno /usr/local/bin/deno
 COPY --from=builder /out/yt-dlp /usr/local/bin/yt-dlp
 COPY --from=builder /out/plugins /opt/yt-dlp-plugins
 COPY app ./app
-COPY templates ./templates
-COPY static ./static
+COPY --from=web /web/dist ./web/dist
 COPY VERSION pyproject.toml ./
 
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
@@ -57,7 +64,9 @@ ENV PATH="/app/.venv/bin:${PATH}" \
     DOWNLOAD_ROOT=/downloads \
     CONFIG_ROOT=/app/config \
     YTDLP_BIN=/usr/local/bin/yt-dlp \
+    YTDLP_PLUGIN_DIR=/opt/yt-dlp-plugins \
     FFMPEG_WRAPPER_DIR=/opt/ffmpeg-wrapper \
+    WEB_DIST=/app/web/dist \
     HOME=/tmp \
     XDG_CACHE_HOME=/tmp/.cache \
     DENO_DIR=/tmp/deno
