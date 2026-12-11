@@ -25,6 +25,14 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    ignore:
+      # vue-tsc 3.x cannot load TypeScript 7 (no typescript/lib/tsc export);
+      # upstream support is vuejs/language-tools#6170 (v4, still open).
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
+      # Keep Node type definitions on the runtime major (node:24 in Dockerfile, CI).
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
     groups:
       web-minor:
         update-types: [minor, patch]
