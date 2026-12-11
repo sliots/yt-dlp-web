@@ -1,6 +1,6 @@
 [project]
 name = "yt-dlp-web"
-version = "4.0.1"
+version = "4.1.0"
 description = "Self-hosted web manager for scheduled yt-dlp channel and playlist downloads"
 readme = "README.md"
 requires-python = ">=3.14"

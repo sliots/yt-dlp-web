@@ -109,7 +109,18 @@ FastAPI (app/main.py)
 
 - 镜像分三阶段：Node 构建前端、Python 依赖与二进制、运行时。
 - 运行镜像使用 UID `10001`、只读根文件系统、`init`、`cap_drop: ALL` 和 `no-new-privileges`。
-- Python 依赖由 `pyproject.toml + uv.lock` 固定，前端依赖由 `web/package-lock.json` 固定。
-- Deno、yt-dlp nightly 和 bgutil 插件版本在 `Dockerfile` 中固定；更新时一起验证。
-- 发布任务必须先通过 Ruff、Pyright、pytest、前端构建和镜像构建。
-- 版本以 `pyproject.toml`、`VERSION` 和 `web/package.json` 为准，Git tag 必须为 `v<version>`。
+- Python 依赖由 `pyproject.toml + uv.lock` 固定，前端依赖由 `web/package-lock.json` 固定，`web/.npmrc` 固定官方 npm 源，lockfile 里不能出现私有镜像地址。
+- Deno、yt-dlp nightly 和 bgutil 插件版本在 `Dockerfile` 中固定；Deno 和 bgutil 更新时一起验证。
+- 版本号在 `VERSION`、`pyproject.toml`、`web/package.json`、`web/package-lock.json` 四处必须一致，由 `.github/scripts/check_versions.py` 检查。Git tag 必须为 `v<version>`。
+
+GitHub Actions：
+
+| Workflow | 触发 | 作用 |
+| --- | --- | --- |
+| `checks.yml` | 被其他 workflow 调用 | 版本一致性、Ruff、Pyright、pytest、pip-audit、前端构建与 npm audit、镜像构建与容器冒烟测试 |
+| `test.yml` | push main、PR | 调用 checks，同一分支新运行取消旧运行 |
+| `release.yml` | tag `v*`、手动 | 校验 tag → checks → 推送镜像。tag 生成 `X.Y.Z`、`X.Y`、`X`、`latest`、`nightly`；手动运行只推 `nightly` |
+| `update-ytdlp.yml` | 每天 03:17 UTC、手动 | 有新的官方 yt-dlp nightly 时改 Dockerfile，跑 checks，通过后合入 main 并触发 release 发布 `nightly` |
+| `dependabot-automerge.yml` | Test 完成 | Dependabot PR 在最新提交通过 Test 后自动 squash 合并 |
+
+Dependabot 每周检查 Actions、uv、npm 和 Dockerfile 基础镜像；Python 基础镜像只接受补丁版本。发布新版本：同步修改四处版本号，推送 main，等 Test 通过后推送 `v<version>` tag。

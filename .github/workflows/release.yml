@@ -1,106 +1,91 @@
-name: Build and Push Docker Image
-run-name: ${{ inputs.ytdlp_version && format('Build yt-dlp {0}', inputs.ytdlp_version) || 'Build and Push Docker Image' }}
+# Tag v<version>: publishes <version>, <major>.<minor>, <major>, latest and nightly.
+# Manual run (also triggered after a yt-dlp update): publishes nightly from the chosen ref.
+name: Release
 
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Version tag (e.g. 3.0.0), leave empty for nightly only"
-        required: false
-      ytdlp_version:
-        description: "Official yt-dlp nightly tag; empty uses the Dockerfile pin"
-        required: false
-        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
-permissions:
-  contents: read
-  packages: write
-
 jobs:
-  test:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.3.3
-        with:
-          version: "0.13.7"
-      - run: uv sync --locked
-      - run: uv run ruff check app tests
-      - run: uv run pyright app
-      - run: uv run pytest -q
-      - run: uv run pip-audit
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: 24
-      - run: npm ci && npm run build
-        working-directory: web
+      - name: Tag matches project version
+        if: github.ref_type == 'tag'
+        run: python3 .github/scripts/check_versions.py "$GITHUB_REF_NAME"
 
-  build-and-push:
-    needs: test
+  checks:
+    needs: verify
+    uses: ./.github/workflows/checks.yml
+
+  publish:
+    needs: checks
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - name: Verify tag matches VERSION
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: test "v$(cat VERSION)" = "${GITHUB_REF_NAME}"
+      - name: Image tags and labels
+        id: meta
+        uses: docker/metadata-action@v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' }}
+            type=raw,value=nightly
 
-      - name: Resolve yt-dlp version
-        id: ytdlp
-        env:
-          REQUESTED_VERSION: ${{ inputs.ytdlp_version }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [[ -z "$REQUESTED_VERSION" ]]; then
-            exit 0
-          fi
-          if [[ ! "$REQUESTED_VERSION" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{6}$ ]]; then
-            echo "Invalid official nightly tag" >&2
-            exit 1
-          fi
-          gh api "repos/yt-dlp/yt-dlp-nightly-builds/releases/tags/$REQUESTED_VERSION" > "$RUNNER_TEMP/ytdlp-release.json"
-          jq -e --arg version "$REQUESTED_VERSION" '.tag_name == $version and .draft == false and any(.assets[]; .name == "yt-dlp_linux" and .state == "uploaded")' "$RUNNER_TEMP/ytdlp-release.json"
-          echo "build_args=YTDLP_VERSION=$REQUESTED_VERSION" >> "$GITHUB_OUTPUT"
-          printf 'yt-dlp nightly: `%s`\n' "$REQUESTED_VERSION" >> "$GITHUB_STEP_SUMMARY"
+      - uses: docker/setup-buildx-action@v4.4.1
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4.4.1
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v4.8.0
+      - uses: docker/login-action@v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Determine tags
-        id: tags
-        run: |
-          IMG="ghcr.io/${GITHUB_REPOSITORY,,}"
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            TAGS="${{ github.event.inputs.version }}"
-            [[ -z "$TAGS" ]] && TAGS="nightly"
-          else
-            TAGS="${GITHUB_REF_NAME#v},latest"
-          fi
-          echo "list<<EOF" >> "$GITHUB_OUTPUT"
-          for tag in ${TAGS//,/ }; do echo "${IMG}:${tag}" >> "$GITHUB_OUTPUT"; done
-          echo "EOF" >> "$GITHUB_OUTPUT"
-
       - name: Build and push
+        id: push
         uses: docker/build-push-action@v7.4.0
         with:
           context: .
-          build-args: ${{ steps.ytdlp.outputs.build_args }}
           push: true
-          tags: ${{ steps.tags.outputs.list }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,scope=image,mode=max
           provenance: true
           sbom: true
+
+      - name: Summary
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          {
+            echo "### Published"
+            echo '```'
+            echo "$TAGS"
+            echo '```'
+            echo "Digest: \`$DIGEST\`"
+            echo "yt-dlp: \`$(sed -n 's/^ARG YTDLP_VERSION=//p' Dockerfile)\`"
+          } >> "$GITHUB_STEP_SUMMARY"

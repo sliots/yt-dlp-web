@@ -1,0 +1,106 @@
+# Daily: if a newer official yt-dlp nightly exists, bump the Dockerfile pin on a
+# branch, run the full checks (including the container smoke test) against it,
+# fast-forward main, and publish a fresh nightly image. Nothing is merged when a
+# check fails; the branch is left for inspection.
+name: Update yt-dlp
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-ytdlp
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      branch: ${{ steps.bump.outputs.branch }}
+      version: ${{ steps.latest.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Latest official nightly
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/yt-dlp/yt-dlp-nightly-builds/releases/latest > "$RUNNER_TEMP/release.json"
+          version=$(jq -r '.tag_name' "$RUNNER_TEMP/release.json")
+          [[ "$version" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{6}$ ]] || { echo "Unexpected tag $version"; exit 1; }
+          jq -e '.draft == false and any(.assets[]; .name == "yt-dlp_linux" and .state == "uploaded")' \
+            "$RUNNER_TEMP/release.json" >/dev/null
+          current=$(sed -n 's/^ARG YTDLP_VERSION=//p' Dockerfile)
+          echo "current=$current latest=$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$version" > "$current" ]]; then
+            echo "newer=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Already on the latest nightly" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Commit bump to a branch
+        id: bump
+        if: steps.latest.outputs.newer == 'true'
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          set -euo pipefail
+          branch="bot/yt-dlp-$VERSION"
+          sed -i "s/^ARG YTDLP_VERSION=.*/ARG YTDLP_VERSION=$VERSION/" Dockerfile
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "build: update yt-dlp nightly to $VERSION"
+          git push --force origin "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: detect
+    if: needs.detect.outputs.branch != ''
+    uses: ./.github/workflows/checks.yml
+    with:
+      ref: ${{ needs.detect.outputs.branch }}
+
+  merge:
+    needs: [detect, checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.detect.outputs.branch }}
+          fetch-depth: 0
+
+      - name: Merge into main
+        env:
+          BRANCH: ${{ needs.detect.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          # main may have moved while checks ran; the bump is a one-line Dockerfile change.
+          git rebase origin/main
+          git push origin "HEAD:main"
+          git push origin --delete "$BRANCH"
+
+      - name: Publish nightly image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release.yml --ref main
