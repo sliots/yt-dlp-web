@@ -52,7 +52,7 @@ docker compose up -d
 Compose 默认拉取 `ghcr.io/sliots/yt-dlp-web:nightly`。镜像标签：
 
 - `X.Y.Z`、`X.Y`、`X`、`latest`：推送 `vX.Y.Z` tag 时发布。
-- `nightly`：每次发版时更新；yt-dlp 有新的官方 nightly 时，CI 自动更新 Dockerfile、通过全部检查后合入 main 并重新发布。
+- `nightly`：每次发版时更新；yt-dlp 有新的官方 nightly、或 Dependabot 依赖更新通过检查并自动合并后，也会重新发布。
 
 想固定版本时把 Compose 里的镜像改成 `:4` 或具体版本号。
 

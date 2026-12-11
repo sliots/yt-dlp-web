@@ -1,5 +1,7 @@
-# Squash-merge Dependabot PRs after the Test workflow passes on their latest commit.
-# Runs from main with a write token but never checks out PR code.
+# Squash-merge Dependabot PRs after the Test workflow passes on their latest commit,
+# then publish a nightly image (merges made with GITHUB_TOKEN do not trigger other
+# workflows, but workflow_dispatch does). GitHub Actions bumps do not change the
+# image, so they skip the release. Runs from main and never checks out PR code.
 name: Dependabot auto-merge
 
 on:
@@ -22,8 +24,10 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write
     steps:
       - name: Merge
+        id: merge
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -38,3 +42,11 @@ jobs:
             exit 0
           fi
           gh pr merge "$pr" --repo "$REPO" --squash --delete-branch --match-head-commit "$SHA"
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+
+      - name: Publish nightly image
+        if: steps.merge.outputs.merged == 'true' && !startsWith(github.event.workflow_run.head_branch, 'dependabot/github_actions/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh workflow run release.yml --repo "$REPO" --ref main

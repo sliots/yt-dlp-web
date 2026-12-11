@@ -121,6 +121,6 @@ GitHub Actions：
 | `test.yml` | push main、PR | 调用 checks，同一分支新运行取消旧运行 |
 | `release.yml` | tag `v*`、手动 | 校验 tag → checks → 推送镜像。tag 生成 `X.Y.Z`、`X.Y`、`X`、`latest`、`nightly`；手动运行只推 `nightly` |
 | `update-ytdlp.yml` | 每天 03:17 UTC、手动 | 有新的官方 yt-dlp nightly 时改 Dockerfile，跑 checks，通过后合入 main 并触发 release 发布 `nightly` |
-| `dependabot-automerge.yml` | Test 完成 | Dependabot PR 在最新提交通过 Test 后自动 squash 合并 |
+| `dependabot-automerge.yml` | Test 完成 | Dependabot PR 在最新提交通过 Test 后自动 squash 合并，并触发 release 发布 `nightly`（GitHub Actions 版本更新除外） |
 
 Dependabot 每周检查 Actions、uv、npm 和 Dockerfile 基础镜像；Python 基础镜像只接受补丁版本。发布新版本：同步修改四处版本号，推送 main，等 Test 通过后推送 `v<version>` tag。
