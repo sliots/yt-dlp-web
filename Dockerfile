@@ -11,7 +11,7 @@ FROM python:3.15.2-slim-trixie AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /uvx /bin/
 
 ARG DENO_VERSION=v2.9.8
-ARG YTDLP_VERSION=2026.12.17.232812
+ARG YTDLP_VERSION=2026.12.18.232715
 ARG BGUTIL_VERSION=2.0.2
 
 RUN apt-get update && apt-get install -y --no-install-recommends curl unzip \
