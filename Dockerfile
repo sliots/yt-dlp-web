@@ -6,7 +6,7 @@ RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
-FROM python:3.15.2-slim-trixie AS builder
+FROM python:3.15.3-slim-trixie AS builder
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /uvx /bin/
 
@@ -36,7 +36,7 @@ RUN mkdir -p /out/plugins \
        -o /out/plugins/bgutil-ytdlp-pot-provider.zip \
     && chmod +x /out/deno /out/yt-dlp
 
-FROM python:3.15.2-slim-trixie AS runtime
+FROM python:3.15.3-slim-trixie AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
     && rm -rf /var/lib/apt/lists/*
